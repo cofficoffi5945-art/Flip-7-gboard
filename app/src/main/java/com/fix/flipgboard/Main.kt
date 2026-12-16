@@ -15,6 +15,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
 import android.view.Display
+import android.view.inputmethod.InputMethodManager
 import android.widget.Toast
 
 class MainActivity : Activity() {
@@ -37,38 +38,63 @@ class BootReceiver : BroadcastReceiver() {
 class DisplayWatchService : Service() {
 
     private lateinit var displayManager: DisplayManager
+    private lateinit var imm: InputMethodManager
     private val handler = Handler(Looper.getMainLooper())
     private val gboardId = "com.google.android.inputmethod.latin/com.android.inputmethod.latin.LatinIME"
+    private var isCoverActive = false
 
-    private val displayListener = object : DisplayManager.DisplayListener {
-        override fun onDisplayAdded(displayId: Int) = forceGboard()
-        override fun onDisplayRemoved(displayId: Int) = forceGboard()
-        override fun onDisplayChanged(displayId: Int) {
-            val display = displayManager.getDisplay(displayId)
-            if (display != null && display.displayId != Display.DEFAULT_DISPLAY && display.state == Display.STATE_ON) {
-                forceGboard()
+    private val watchRunnable = object : Runnable {
+        override fun run() {
+            if (isCoverActive) {
+                enforceGboard()
+                handler.postDelayed(this, 600)
             }
         }
     }
 
-    private fun forceGboard() {
-        handler.postDelayed({
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = checkDisplays()
+        override fun onDisplayRemoved(displayId: Int) = checkDisplays()
+        override fun onDisplayChanged(displayId: Int) = checkDisplays()
+    }
+
+    private fun checkDisplays() {
+        val displays = displayManager.displays
+        val coverOn = displays.any { it.displayId != Display.DEFAULT_DISPLAY && it.state == Display.STATE_ON }
+        if (coverOn && !isCoverActive) {
+            isCoverActive = true
+            // Разрешаем экранную клавиатуру поверх режима эмуляции
             try {
-                Settings.Secure.putString(
-                    contentResolver,
-                    Settings.Secure.DEFAULT_INPUT_METHOD,
-                    gboardId
-                )
-            } catch (_: SecurityException) {
+                Settings.Secure.putInt(contentResolver, "show_ime_with_hard_keyboard", 1)
+            } catch (_: Exception) {}
+            handler.removeCallbacks(watchRunnable)
+            handler.post(watchRunnable)
+        } else if (!coverOn && isCoverActive) {
+            isCoverActive = false
+            handler.removeCallbacks(watchRunnable)
+        }
+    }
+
+    private fun enforceGboard() {
+        try {
+            val current = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
+            if (current != gboardId) {
+                Settings.Secure.putString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD, gboardId)
+                // Вызов системного переключателя IME
+                @Suppress("DEPRECATION")
+                imm.setInputMethod(null, gboardId)
             }
-        }, 400)
+        } catch (_: Exception) {
+        }
     }
 
     override fun onCreate() {
         super.onCreate()
         startForegroundNotification()
         displayManager = getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+        imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
         displayManager.registerDisplayListener(displayListener, handler)
+        checkDisplays()
     }
 
     private fun startForegroundNotification() {
@@ -86,6 +112,7 @@ class DisplayWatchService : Service() {
     }
 
     override fun onDestroy() {
+        handler.removeCallbacks(watchRunnable)
         displayManager.unregisterDisplayListener(displayListener)
         super.onDestroy()
     }
